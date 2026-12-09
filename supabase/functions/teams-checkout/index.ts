@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { notifyTeamsOwner } from "./notification.ts";
 import { paidTeamsPurchase, verifyStripe } from "./stripe.ts";
 
 Deno.serve(async (request) => {
@@ -23,21 +24,41 @@ Deno.serve(async (request) => {
     .upsert(purchase, { onConflict: "session_id", ignoreDuplicates: true });
   if (insertError) return new Response("Could not record purchase", { status: 500 });
   const { data, error: lookupError } = await admin.from("teams_checkout_purchases")
-    .select("email,email_sent_at").eq("session_id", purchase.session_id).single();
+    .select("email_sent_at,owner_alert_sent_at").eq("session_id", purchase.session_id).single();
   if (lookupError) return new Response("Could not find purchase", { status: 500 });
-  if (data.email_sent_at) return new Response(null, { status: 204 });
+  if (!data) return new Response("Missing purchase", { status: 500 });
+  const paid = purchase;
+  const deliveryMode = mode;
 
-  const redirect = new URL("/settings/organization/new", app);
-  redirect.searchParams.set("purchase", purchase.session_id);
-  const auth = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const { error } = await auth.auth.signInWithOtp({
-    email: data.email,
-    options: { emailRedirectTo: redirect.toString(), shouldCreateUser: true },
-  });
-  if (error) return new Response("Could not send setup email", { status: 502 });
-  const { error: sentError } = await admin.from("teams_checkout_purchases")
-    .update({ email_sent_at: new Date().toISOString() }).eq("session_id", purchase.session_id);
-  return new Response(null, { status: sentError ? 500 : 204 });
+  async function sendBuyerLink() {
+    if (data?.email_sent_at) return true;
+    const redirect = new URL("/settings/organization/new", app);
+    redirect.searchParams.set("purchase", paid.session_id);
+    const auth = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { error } = await auth.auth.signInWithOtp({
+      email: paid.email,
+      options: { emailRedirectTo: redirect.toString(), shouldCreateUser: true },
+    });
+    if (error) return false;
+    const { error: sentError } = await admin.from("teams_checkout_purchases")
+      .update({ email_sent_at: new Date().toISOString() }).eq("session_id", paid.session_id);
+    return !sentError;
+  }
+
+  async function sendOwnerAlert() {
+    if (data?.owner_alert_sent_at) return true;
+    const key = Deno.env.get("TEAMS_RESEND_API_KEY");
+    const from = Deno.env.get("TEAMS_EMAIL_FROM");
+    if (!key || !from) return false;
+    if (!await notifyTeamsOwner(paid, deliveryMode, key, from)) return false;
+    const { error } = await admin.from("teams_checkout_purchases")
+      .update({ owner_alert_sent_at: new Date().toISOString() }).eq("session_id", paid.session_id);
+    return !error;
+  }
+
+  const deliveries = await Promise.allSettled([sendBuyerLink(), sendOwnerAlert()]);
+  const sent = deliveries.every((delivery) => delivery.status === "fulfilled" && delivery.value);
+  return new Response(null, { status: sent ? 204 : 502 });
 });
