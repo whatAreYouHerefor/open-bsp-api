@@ -111,3 +111,6 @@ entrypoint = "./functions/slack-dispatcher/index.ts"
 verify_jwt = false
 import_map = "./functions/deno.json"
 entrypoint = "./functions/workspace-assistant/index.ts"
+
+[functions.teams-checkout]
+verify_jwt = false
