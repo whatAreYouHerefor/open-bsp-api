@@ -58,7 +58,11 @@ Deno.serve(async (request) => {
     return !error;
   }
 
-  const deliveries = await Promise.allSettled([sendBuyerLink(), sendOwnerAlert()]);
-  const sent = deliveries.every((delivery) => delivery.status === "fulfilled" && delivery.value);
-  return new Response(null, { status: sent ? 204 : 502 });
+  const sent = await sendBuyerLink();
+  if (!sent) return new Response(null, { status: 502 });
+
+  EdgeRuntime.waitUntil(sendOwnerAlert().then((delivered) => {
+    if (!delivered) console.error("Teams owner alert pending", paid.session_id);
+  }).catch(() => console.error("Teams owner alert pending", paid.session_id)));
+  return new Response(null, { status: 204 });
 });
