@@ -4,7 +4,9 @@ import { paidTeamsPurchase, verifyStripe } from "./stripe.ts";
 
 Deno.serve(async (request) => {
   if (request.method !== "POST") return new Response(null, { status: 405 });
-  const secret = Deno.env.get("TEAMS_STRIPE_WEBHOOK_SECRET");
+  const ownerOnly = new URL(request.url).pathname.endsWith("/owner-alert");
+  const ownerSecret = Deno.env.get("TEAMS_OWNER_WEBHOOK_SECRET");
+  const secret = ownerOnly ? ownerSecret : Deno.env.get("TEAMS_STRIPE_WEBHOOK_SECRET");
   const paymentLink = Deno.env.get("TEAMS_STRIPE_PAYMENT_LINK_ID");
   const app = Deno.env.get("TEAMS_APP_URL");
   const mode = Deno.env.get("TEAMS_STRIPE_MODE");
@@ -15,7 +17,8 @@ Deno.serve(async (request) => {
   if (!await verifyStripe(body, request.headers.get("stripe-signature") ?? "", secret)) {
     return new Response("Invalid signature", { status: 400 });
   }
-  const purchase = paidTeamsPurchase(JSON.parse(body), paymentLink, mode === "live");
+  const event = JSON.parse(body);
+  const purchase = paidTeamsPurchase(event, paymentLink, mode === "live");
   if (!purchase) return new Response(null, { status: 204 });
 
   const url = Deno.env.get("SUPABASE_URL")!;
@@ -52,15 +55,18 @@ Deno.serve(async (request) => {
     const key = Deno.env.get("TEAMS_RESEND_API_KEY");
     const from = Deno.env.get("TEAMS_EMAIL_FROM");
     if (!key || !from) return false;
-    if (!await notifyTeamsOwner(paid, deliveryMode, key, from)) return false;
+    if (!await notifyTeamsOwner(paid, deliveryMode, key, from, event.data.object.customer_details?.phone)) return false;
     const { error } = await admin.from("teams_checkout_purchases")
       .update({ owner_alert_sent_at: new Date().toISOString() }).eq("session_id", paid.session_id);
     return !error;
   }
 
+  // A separate Stripe destination can retry the owner email independently.
+  if (ownerOnly) return new Response(null, { status: await sendOwnerAlert() ? 204 : 502 });
   const sent = await sendBuyerLink();
   if (!sent) return new Response(null, { status: 502 });
 
+  if (ownerSecret) return new Response(null, { status: 204 });
   EdgeRuntime.waitUntil(sendOwnerAlert().then((delivered) => {
     if (!delivered) console.error("Teams owner alert pending", paid.session_id);
   }).catch(() => console.error("Teams owner alert pending", paid.session_id)));
