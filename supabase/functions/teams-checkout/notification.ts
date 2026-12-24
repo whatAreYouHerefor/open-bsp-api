@@ -3,6 +3,7 @@ export async function notifyTeamsOwner(
   mode: "test" | "live",
   apiKey: string,
   from: string,
+  phone?: string | null,
 ) {
   const response = await fetch("https://api.resend.com/emails", {
     method: "POST",
@@ -18,6 +19,7 @@ export async function notifyTeamsOwner(
       text: [
         "Stripe confirmed the WhatsApp for Teams setup payment.",
         `Buyer: ${purchase.email}`,
+        `Callback number: ${phone?.trim() || "Email the buyer to arrange follow-up"}`,
         `Checkout session: ${purchase.session_id}`,
       ].join("\n"),
     }),
