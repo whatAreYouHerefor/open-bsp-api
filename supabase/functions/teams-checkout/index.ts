@@ -34,9 +34,26 @@ Deno.serve(async (request) => {
   const deliveryMode = mode;
 
   async function sendBuyerLink() {
-    if (data?.email_sent_at) return true;
-    const redirect = new URL("/settings/organization/new", app);
-    redirect.searchParams.set("purchase", paid.session_id);
+    const owner = Deno.env.get("TEAMS_WORKSPACE_OWNER_EMAIL");
+    if (!owner) return false;
+    const { data: invite, error: prepareError } = await admin.rpc(
+      "prepare_teams_invitation", { p_session_id: paid.session_id, p_owner_email: owner },
+    );
+    if (prepareError || !invite) return false;
+    const started = new Date().toISOString();
+    const stale = new Date(Date.now() - 600_000).toISOString();
+    const { data: lease, error: leaseError } = await admin.from("teams_checkout_purchases")
+      .update({ invite_started_at: started }).eq("session_id", paid.session_id)
+      .is("invite_sent_at", null).or(`invite_started_at.is.null,invite_started_at.lt.${stale}`)
+      .select("invitation_id").maybeSingle();
+    if (leaseError) return false;
+    if (!lease) {
+      const { data: current } = await admin.from("teams_checkout_purchases")
+        .select("invite_sent_at").eq("session_id", paid.session_id).single();
+      return Boolean(current?.invite_sent_at);
+    }
+    const redirect = new URL("/login", app);
+    redirect.searchParams.set("teamInvite", invite);
     const auth = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {
       auth: { persistSession: false, autoRefreshToken: false },
     });
@@ -46,7 +63,8 @@ Deno.serve(async (request) => {
     });
     if (error) return false;
     const { error: sentError } = await admin.from("teams_checkout_purchases")
-      .update({ email_sent_at: new Date().toISOString() }).eq("session_id", paid.session_id);
+      .update({ invite_sent_at: new Date().toISOString() }).eq("session_id", paid.session_id)
+      .eq("invite_started_at", started);
     return !sentError;
   }
 
